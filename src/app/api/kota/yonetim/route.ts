@@ -1,0 +1,124 @@
+import { NextResponse } from 'next/server';
+import { getDb, getSessionUser, isSameOriginJson } from '@/lib/auth';
+import { parseKotaText } from '@/lib/kota-shared';
+import { ensureKotaTables, loadKotaState, newId, newToken } from '@/lib/kota';
+
+export const dynamic = 'force-dynamic';
+
+async function requireAdmin() {
+  const user = await getSessionUser();
+  return user && user.role === 'admin' ? user : null;
+}
+
+const deny = () => NextResponse.json({ success: false, error: 'Yalnızca yönetici' }, { status: 401 });
+const bad = (error: string) => NextResponse.json({ success: false, error }, { status: 400 });
+
+/** Tüm projeler, noktalar (linkleriyle) ve canlı durum. ?proje=<id>&tum=1 → tüm kayıtlar (Excel için). */
+export async function GET(req: Request) {
+  try {
+    if (!(await requireAdmin())) return deny();
+    await ensureKotaTables();
+    const sql = getDb();
+    const url = new URL(req.url);
+    const only = url.searchParams.get('proje');
+    const projects = (only
+      ? await sql`SELECT id FROM kota_projects WHERE id = ${only}`
+      : await sql`SELECT id FROM kota_projects ORDER BY active DESC, created_at DESC`) as { id: string }[];
+    const points = (await sql`SELECT id, project_id, name, token FROM kota_points`) as
+      { id: string; project_id: string; name: string; token: string }[];
+    const out = [];
+    for (const p of projects) {
+      const state = await loadKotaState(p.id, { allEntries: url.searchParams.get('tum') === '1' });
+      if (!state) continue;
+      out.push({
+        state,
+        tokens: Object.fromEntries(points.filter(x => x.project_id === p.id).map(x => [x.id, x.token])),
+      });
+    }
+    return NextResponse.json({ success: true, data: out }, { headers: { 'Cache-Control': 'no-store' } });
+  } catch (e) {
+    console.error('GET kota yonetim:', e instanceof Error ? e.message : e);
+    return NextResponse.json({ success: false, error: 'Sunucu hatası' }, { status: 500 });
+  }
+}
+
+type Body =
+  | { action: 'create'; name: string; code?: string; points: string[]; text: string }
+  | { action: 'baseline'; projectId: string; text: string }
+  | { action: 'regenToken'; pointId: string }
+  | { action: 'addPoint'; projectId: string; name: string }
+  | { action: 'renamePoint'; pointId: string; name: string }
+  | { action: 'setActive'; projectId: string; active: boolean }
+  | { action: 'undo'; entryId: string; restore?: boolean };
+
+export async function POST(req: Request) {
+  if (!isSameOriginJson(req)) return NextResponse.json({ success: false, error: 'Geçersiz istek' }, { status: 403 });
+  try {
+    if (!(await requireAdmin())) return deny();
+    await ensureKotaTables();
+    const sql = getDb();
+    const body = (await req.json().catch(() => null)) as Body | null;
+    if (!body) return bad('Eksik bilgi');
+
+    switch (body.action) {
+      case 'create': {
+        const name = String(body.name || '').trim();
+        const names = (body.points || []).map(s => String(s).trim()).filter(Boolean);
+        if (!name) return bad('Proje adı gerekli');
+        if (!names.length) return bad('En az bir nokta gerekli');
+        const parsed = parseKotaText(String(body.text || ''));
+        if (!parsed.config) return bad(parsed.error || 'Kota okunamadı');
+        const id = newId('p');
+        await sql`INSERT INTO kota_projects (id, name, code, config)
+                  VALUES (${id}, ${name}, ${String(body.code || '').trim()}, ${JSON.stringify(parsed.config)}::jsonb)`;
+        for (const [i, n] of names.entries()) {
+          await sql`INSERT INTO kota_points (id, project_id, name, token, sort)
+                    VALUES (${newId('n')}, ${id}, ${n}, ${newToken()}, ${i})`;
+        }
+        return NextResponse.json({ success: true, id });
+      }
+      case 'baseline': {
+        const parsed = parseKotaText(String(body.text || ''));
+        if (!parsed.config) return bad(parsed.error || 'Kota okunamadı');
+        const rows = await sql`UPDATE kota_projects SET config = ${JSON.stringify(parsed.config)}::jsonb, baseline_at = NOW()
+                               WHERE id = ${body.projectId} RETURNING id`;
+        if (!rows.length) return bad('Proje bulunamadı');
+        return NextResponse.json({ success: true });
+      }
+      case 'regenToken': {
+        const rows = await sql`UPDATE kota_points SET token = ${newToken()} WHERE id = ${body.pointId} RETURNING id`;
+        if (!rows.length) return bad('Nokta bulunamadı');
+        return NextResponse.json({ success: true });
+      }
+      case 'addPoint': {
+        const n = String(body.name || '').trim();
+        if (!n) return bad('Nokta adı gerekli');
+        await sql`INSERT INTO kota_points (id, project_id, name, token, sort)
+                  SELECT ${newId('n')}, ${body.projectId}, ${n}, ${newToken()},
+                         COALESCE((SELECT MAX(sort) + 1 FROM kota_points WHERE project_id = ${body.projectId}), 0)
+                  WHERE EXISTS (SELECT 1 FROM kota_projects WHERE id = ${body.projectId})`;
+        return NextResponse.json({ success: true });
+      }
+      case 'renamePoint': {
+        const n = String(body.name || '').trim();
+        if (!n) return bad('Nokta adı gerekli');
+        await sql`UPDATE kota_points SET name = ${n} WHERE id = ${body.pointId}`;
+        return NextResponse.json({ success: true });
+      }
+      case 'setActive': {
+        await sql`UPDATE kota_projects SET active = ${!!body.active} WHERE id = ${body.projectId}`;
+        return NextResponse.json({ success: true });
+      }
+      case 'undo': {
+        if (body.restore) await sql`UPDATE kota_entries SET undone_at = NULL WHERE id = ${body.entryId}`;
+        else await sql`UPDATE kota_entries SET undone_at = NOW() WHERE id = ${body.entryId} AND undone_at IS NULL`;
+        return NextResponse.json({ success: true });
+      }
+      default:
+        return bad('Bilinmeyen işlem');
+    }
+  } catch (e) {
+    console.error('POST kota yonetim:', e instanceof Error ? e.message : e);
+    return NextResponse.json({ success: false, error: 'İşlem yapılamadı' }, { status: 500 });
+  }
+}

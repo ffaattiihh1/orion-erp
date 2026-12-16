@@ -1,0 +1,279 @@
+'use client';
+
+import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import * as XLSX from 'xlsx';
+import { KotaState, fmtTr, kotaToText, parseKotaText } from '@/lib/kota-shared';
+import { EntryList, KotaBoard, entrySummary, remainingOf, totalRemaining } from './KotaBoard';
+
+const BASE_URL = (process.env.NEXT_PUBLIC_KOTA_BASE_URL || 'https://kota.orionarastirma.com').replace(/\/$/, '');
+
+interface Item { state: KotaState; tokens: Record<string, string> }
+
+async function post(body: unknown) {
+  const res = await fetch('/api/kota/yonetim', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return res.json() as Promise<{ success: boolean; error?: string; id?: string }>;
+}
+
+const EXAMPLE = `@ROTASYON: F-M=75, M-F=90
+CİNSİYET
+Kadın	33	55
+Erkek	42	35
+YAŞ
+15-24	4	2
+25-34	24	29`;
+
+export default function KotaAdminView() {
+  const [items, setItems] = useState<Item[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [denied, setDenied] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch('/api/kota/yonetim', { cache: 'no-store' });
+      if (res.status === 401) { setDenied(true); return; }
+      const json = await res.json();
+      if (!json.success) { setError(json.error); return; }
+      setItems(json.data);
+      setError(null);
+    } catch {
+      setError('Bağlantı yok');
+    }
+  }, []);
+
+  useEffect(() => {
+    const first = setTimeout(load, 0);
+    const t = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 15000);
+    return () => { clearTimeout(first); clearInterval(t); };
+  }, [load]);
+
+  if (denied) {
+    return (
+      <main className="min-h-screen flex items-center justify-center p-6 text-center">
+        <div className="space-y-3">
+          <h1 className="text-lg font-bold">Kota yönetimi</h1>
+          <p className="text-gray-600">Bu sayfa için ERP&apos;ye yönetici olarak giriş yapın.</p>
+          <Link href="/" className="inline-block px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold">Giriş ekranı</Link>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <main className="max-w-6xl w-full mx-auto px-3 sm:px-6 py-6 space-y-6">
+      <header className="flex items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">Kota Takip — Yönetim</h1>
+          <p className="text-sm text-gray-600">SPV linkleri {BASE_URL}/k/… adresinden açılır, giriş gerekmez.</p>
+        </div>
+        <Link href="/" className="text-sm text-blue-700 hover:underline">ERP&apos;ye dön</Link>
+      </header>
+      {error && <p className="text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}
+      {!items && !error && <p className="text-gray-500">Yükleniyor…</p>}
+      {items?.map(it => <ProjectCard key={it.state.project.id} item={it} reload={load} />)}
+      <NewProject reload={load} />
+    </main>
+  );
+}
+
+function TextBox({ value, onChange, rows = 14 }: { value: string; onChange: (v: string) => void; rows?: number }) {
+  const parsed = value.trim() ? parseKotaText(value) : null;
+  return (
+    <div className="space-y-1">
+      <textarea
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        rows={rows}
+        spellCheck={false}
+        className="w-full font-mono text-xs border border-gray-300 rounded-lg p-2"
+        placeholder={EXAMPLE}
+      />
+      {parsed?.error && <p className="text-xs text-red-700">{parsed.error}</p>}
+      {parsed?.config && (
+        <p className="text-xs text-green-700">
+          {parsed.config.sections.length} bölüm, {parsed.config.sections.reduce((a, s) => a + s.options.length, 0)} satır okundu
+          {parsed.config.splitTitle ? ` · ${parsed.config.splitTitle}: ${parsed.config.split.map(s => `${s.key} ${s.rem}`).join(', ')}` : ''}
+        </p>
+      )}
+      <p className="text-[11px] text-gray-500">
+        Biçim: sayı içermeyen satır bölüm başlığıdır; altındaki satırlar &quot;etiket + kalan&quot; (rotasyon varsa her rotasyon için bir sayı,
+        &quot;@ROTASYON: F-M=75, M-F=90&quot; satırındaki sırayla). Eksi sayı fazla demektir. &quot;@NOT: …&quot; SPV ekranında not olarak görünür.
+      </p>
+    </div>
+  );
+}
+
+function ProjectCard({ item, reload }: { item: Item; reload: () => void }) {
+  const { state, tokens } = item;
+  const [open, setOpen] = useState<'none' | 'kota' | 'kalan' | 'kayit'>('none');
+  const [text, setText] = useState('');
+  const [msg, setMsg] = useState<string | null>(null);
+  const [confirmRegen, setConfirmRegen] = useState<string | null>(null);
+  const [newPoint, setNewPoint] = useState('');
+  const [copied, setCopied] = useState<string | null>(null);
+
+  const run = async (body: unknown, ok: string) => {
+    const r = await post(body);
+    setMsg(r.success ? ok : r.error || 'Hata');
+    if (r.success) reload();
+    return r.success;
+  };
+
+  const copy = async (id: string, url: string) => {
+    try { await navigator.clipboard.writeText(url); setCopied(id); setTimeout(() => setCopied(null), 1500); } catch {}
+  };
+
+  const exportExcel = async () => {
+    const res = await fetch(`/api/kota/yonetim?proje=${encodeURIComponent(state.project.id)}&tum=1`, { cache: 'no-store' });
+    const json = await res.json();
+    if (!json.success || !json.data?.[0]) { setMsg('Excel için veri alınamadı'); return; }
+    const s: KotaState = json.data[0].state;
+    const wb = XLSX.utils.book_new();
+    const rows = s.entries.slice().reverse().map(e => {
+      const row: Record<string, string> = {
+        Tarih: fmtTr(e.createdAt),
+        Nokta: e.pointName,
+      };
+      if (s.config.splitTitle) row[s.config.splitTitle] = e.split;
+      for (const sec of s.config.sections) row[sec.title] = e.answers[sec.title] ?? '';
+      row['Görüşmeci'] = e.interviewer ?? '';
+      row['Durum'] = e.undoneAt ? `Geri alındı ${fmtTr(e.undoneAt)}` : e.counted ? 'Geçerli' : 'Önceki kota döneminde';
+      return row;
+    });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Kayıtlar');
+    const kalan: Record<string, string | number>[] = [];
+    for (const sec of s.config.sections) {
+      for (const o of sec.options) {
+        const r = remainingOf(s, sec.title, o.label);
+        const row: Record<string, string | number> = { Bölüm: sec.title, Kota: o.label };
+        if (s.config.splitTitle) for (const sp of s.config.split) row[`Kalan ${sp.key}`] = r.per[sp.key];
+        row['Kalan toplam'] = r.total;
+        s.points.forEach((p, i) => { row[`${p.name} yaptı`] = s.doneBy[sec.title]?.[o.label]?.[i] ?? 0; });
+        kalan.push(row);
+      }
+    }
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(kalan), 'Kalan');
+    const day = new Date().toLocaleDateString('tr-TR', { timeZone: 'Europe/Istanbul' }).replace(/\./g, '');
+    XLSX.writeFile(wb, `${(s.project.code || s.project.name).replace(/[^\w-]+/g, '_')}_Kota_${day}.xlsx`);
+  };
+
+  return (
+    <section className={`bg-white rounded-2xl border ${state.project.active ? 'border-gray-200' : 'border-gray-200 opacity-70'} p-4 space-y-3`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-bold">{state.project.name} {state.project.code && <span className="text-gray-500 font-normal">({state.project.code})</span>}</h2>
+          <p className="text-sm text-gray-600">
+            Kota yüklendi: {fmtTr(state.project.baselineAt)} · toplam kalan <b>{totalRemaining(state)}</b>
+            {state.points.map(p => <span key={p.id}> · {p.name} <b>{p.done}</b> (bugün {p.today})</span>)}
+            {!state.project.active && <b className="text-red-700"> · KAPALI</b>}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button onClick={() => { setText(kotaToText(state.config, state.used, state.usedSplit)); setOpen(open === 'kota' ? 'none' : 'kota'); }} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-sm font-semibold">Kalanı güncelle</button>
+          <button onClick={() => setOpen(open === 'kalan' ? 'none' : 'kalan')} className="px-3 py-1.5 rounded-lg border border-gray-300 text-sm">Kalan kota</button>
+          <button onClick={() => setOpen(open === 'kayit' ? 'none' : 'kayit')} className="px-3 py-1.5 rounded-lg border border-gray-300 text-sm">Kayıtlar</button>
+          <button onClick={exportExcel} className="px-3 py-1.5 rounded-lg border border-gray-300 text-sm">Excel indir</button>
+          <button
+            onClick={() => run({ action: 'setActive', projectId: state.project.id, active: !state.project.active }, state.project.active ? 'Proje kapatıldı' : 'Proje açıldı')}
+            className="px-3 py-1.5 rounded-lg border border-gray-300 text-sm"
+          >{state.project.active ? 'Projeyi kapat' : 'Projeyi aç'}</button>
+        </div>
+      </div>
+
+      <div className="divide-y divide-gray-100 border border-gray-100 rounded-xl">
+        {state.points.map(p => {
+          const url = tokens[p.id] ? `${BASE_URL}/k/${tokens[p.id]}` : '';
+          return (
+            <div key={p.id} className="px-3 py-2 flex flex-wrap items-center gap-2 text-sm">
+              <span className="w-2.5 h-2.5 rounded-full" style={{ background: p.color }} />
+              <b className="w-28">{p.name}</b>
+              <code className="flex-1 min-w-[12rem] break-all text-xs bg-gray-50 rounded px-2 py-1">{url}</code>
+              <button onClick={() => copy(p.id, url)} className="px-2 py-1 rounded border border-gray-300 text-xs">{copied === p.id ? 'Kopyalandı' : 'Kopyala'}</button>
+              <a href={tokens[p.id] ? `/k/${tokens[p.id]}` : '#'} target="_blank" rel="noreferrer" className="px-2 py-1 rounded border border-gray-300 text-xs">Aç</a>
+              {confirmRegen === p.id ? (
+                <>
+                  <span className="text-xs text-red-700">Eski link çalışmaz olur.</span>
+                  <button onClick={async () => { await run({ action: 'regenToken', pointId: p.id }, `${p.name} için yeni link üretildi`); setConfirmRegen(null); }} className="px-2 py-1 rounded bg-red-600 text-white text-xs">Evet, yenile</button>
+                  <button onClick={() => setConfirmRegen(null)} className="px-2 py-1 rounded border border-gray-300 text-xs">Vazgeç</button>
+                </>
+              ) : (
+                <button onClick={() => setConfirmRegen(p.id)} className="px-2 py-1 rounded border border-red-300 text-red-700 text-xs">Linki yenile</button>
+              )}
+            </div>
+          );
+        })}
+        <div className="px-3 py-2 flex gap-2 text-sm">
+          <input value={newPoint} onChange={e => setNewPoint(e.target.value)} placeholder="Yeni nokta adı" className="border border-gray-300 rounded px-2 py-1 text-sm" />
+          <button
+            onClick={async () => { if (await run({ action: 'addPoint', projectId: state.project.id, name: newPoint }, 'Nokta eklendi')) setNewPoint(''); }}
+            className="px-2 py-1 rounded border border-gray-300 text-xs"
+          >Nokta ekle</button>
+        </div>
+      </div>
+
+      {msg && <p className="text-sm text-gray-700 bg-gray-50 rounded-lg px-3 py-2">{msg}</p>}
+
+      {open === 'kota' && (
+        <div className="space-y-2">
+          <p className="text-sm text-gray-700">
+            iField&apos;daki <b>şu anki kalanı</b> yazın. Kaydedince SPV ekranları bu sayıdan başlar; bundan önceki kayıtlar artık kalandan düşmez
+            (iField zaten saymıştır). Kutu, sitedeki şu anki kalanla dolu açılır.
+          </p>
+          <TextBox value={text} onChange={setText} />
+          <button
+            onClick={async () => { if (await run({ action: 'baseline', projectId: state.project.id, text }, 'Kalan kota güncellendi')) setOpen('none'); }}
+            className="px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold"
+          >Kaydet ve yayınla</button>
+        </div>
+      )}
+      {open === 'kalan' && <KotaBoard state={state} />}
+      {open === 'kayit' && (
+        <EntryList
+          state={state}
+          canUndo={() => true}
+          onUndo={(e, restore) => run({ action: 'undo', entryId: e.id, restore }, `${restore ? 'Geri getirildi' : 'Geri alındı'}: ${entrySummary(state, e)}`)}
+        />
+      )}
+    </section>
+  );
+}
+
+function NewProject({ reload }: { reload: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [code, setCode] = useState('');
+  const [points, setPoints] = useState('');
+  const [text, setText] = useState('');
+  const [msg, setMsg] = useState<string | null>(null);
+
+  if (!open) {
+    return <button onClick={() => setOpen(true)} className="px-4 py-2 rounded-lg border-2 border-dashed border-gray-300 text-gray-700 font-semibold w-full">+ Yeni proje</button>;
+  }
+  return (
+    <section className="bg-white rounded-2xl border border-gray-200 p-4 space-y-3">
+      <h2 className="text-lg font-bold">Yeni kota projesi</h2>
+      <div className="grid sm:grid-cols-3 gap-2">
+        <input value={name} onChange={e => setName(e.target.value)} placeholder="Proje adı (ör. Çikolata Gofret PT)" className="border border-gray-300 rounded-lg px-3 py-2" />
+        <input value={code} onChange={e => setCode(e.target.value)} placeholder="Kod (ör. IFFM5015)" className="border border-gray-300 rounded-lg px-3 py-2" />
+        <input value={points} onChange={e => setPoints(e.target.value)} placeholder="Noktalar, virgülle (Şirinevler, Kadıköy)" className="border border-gray-300 rounded-lg px-3 py-2" />
+      </div>
+      <TextBox value={text} onChange={setText} />
+      {msg && <p className="text-sm text-red-700">{msg}</p>}
+      <div className="flex gap-2">
+        <button
+          onClick={async () => {
+            const r = await post({ action: 'create', name, code, points: points.split(','), text });
+            if (r.success) { setOpen(false); setName(''); setCode(''); setPoints(''); setText(''); setMsg(null); reload(); }
+            else setMsg(r.error || 'Hata');
+          }}
+          className="px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold"
+        >Oluştur</button>
+        <button onClick={() => setOpen(false)} className="px-4 py-2 rounded-lg border border-gray-300">Vazgeç</button>
+      </div>
+    </section>
+  );
+}
