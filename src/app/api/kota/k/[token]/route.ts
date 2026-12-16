@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getDb, isSameOriginJson } from '@/lib/auth';
 import { NO_SPLIT } from '@/lib/kota-shared';
-import { findPointByToken, fullCellsFor, loadKotaState, newId, validateAnswers } from '@/lib/kota';
+import { findPointByToken, fullCellsFor, loadKotaState, newId, validateAnswers, viewForPoint } from '@/lib/kota';
 
 export const dynamic = 'force-dynamic';
 
@@ -46,7 +46,7 @@ export async function POST(req: Request, ctx: RouteContext<'/api/kota/k/[token]'
     const err = validateAnswers(state.config, split, answers);
     if (err) return NextResponse.json({ success: false, error: err }, { status: 400 });
 
-    const full = fullCellsFor(state, split, answers);
+    const full = fullCellsFor(viewForPoint(state, point.id), split, answers);
     if (full.length && !body.force) {
       return NextResponse.json({ success: false, full, error: `Dolu kota: ${full.join(', ')}` }, { status: 409 });
     }

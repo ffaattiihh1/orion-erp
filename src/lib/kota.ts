@@ -4,6 +4,7 @@ import { getDb } from '@/lib/auth';
 import {
   KotaConfig, KotaEntry, KotaState, NO_SPLIT, POINT_COLORS,
 } from '@/lib/kota-shared';
+export { viewForPoint } from '@/lib/kota-shared';
 
 let ready: Promise<void> | null = null;
 
@@ -41,6 +42,7 @@ export function ensureKotaTables(): Promise<void> {
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           undone_at TIMESTAMPTZ
         )`;
+      await sql`ALTER TABLE kota_points ADD COLUMN IF NOT EXISTS config JSONB`;
       await sql`CREATE INDEX IF NOT EXISTS kota_entries_project_idx ON kota_entries (project_id, created_at)`;
     })().catch(err => {
       ready = null;
@@ -62,7 +64,7 @@ export function newToken(): string {
 interface ProjectRow {
   id: string; name: string; code: string; config: KotaConfig; baseline_at: string; active: boolean;
 }
-interface PointRow { id: string; project_id: string; name: string; token: string; sort: number }
+interface PointRow { id: string; project_id: string; name: string; token: string; sort: number; config: KotaConfig | null }
 interface EntryRow {
   id: string; point_id: string; split_key: string; answers: Record<string, string>;
   interviewer: string | null; created_at: string; undone_at: string | null;
@@ -119,6 +121,19 @@ export async function loadKotaState(projectId: string, opts: { allEntries?: bool
     id: pt.id, name: pt.name, color: POINT_COLORS[i % POINT_COLORS.length], done: 0, today: 0,
   }));
 
+  const perPoint = points.length > 0 && points.every(pt => !!pt.config);
+  const pointQuota: NonNullable<KotaState['pointQuota']> = {};
+  if (perPoint) {
+    for (const pt of points) {
+      const u: KotaState['used'] = {};
+      for (const sec of pt.config!.sections) {
+        u[sec.title] = {};
+        for (const o of sec.options) u[sec.title][o.label] = {};
+      }
+      pointQuota[pt.id] = { config: pt.config!, used: u, usedSplit: {} };
+    }
+  }
+
   const outEntries: KotaEntry[] = entries.map(e => {
     const createdAt = iso(e.created_at);
     const counted = !e.undone_at && new Date(createdAt).getTime() > baseMs;
@@ -128,11 +143,15 @@ export async function loadKotaState(projectId: string, opts: { allEntries?: bool
       const sk = e.split_key || NO_SPLIT;
       usedSplit[sk] = (usedSplit[sk] ?? 0) + 1;
       if (pi !== undefined) pointInfo[pi].done++;
+      const pq = perPoint ? pointQuota[e.point_id] : undefined;
+      if (pq) pq.usedSplit[sk] = (pq.usedSplit[sk] ?? 0) + 1;
       for (const [sec, opt] of Object.entries(e.answers || {})) {
         const cell = used[sec]?.[opt];
         if (!cell) continue;
         cell[sk] = (cell[sk] ?? 0) + 1;
         if (pi !== undefined) doneBy[sec][opt][pi]++;
+        const pc = pq?.used[sec]?.[opt];
+        if (pc) pc[sk] = (pc[sk] ?? 0) + 1;
       }
     }
     return {
@@ -156,6 +175,7 @@ export async function loadKotaState(projectId: string, opts: { allEntries?: bool
     usedSplit,
     doneBy,
     entries: outEntries,
+    ...(perPoint ? { pointQuota } : {}),
     serverTime: new Date().toISOString(),
   };
 }

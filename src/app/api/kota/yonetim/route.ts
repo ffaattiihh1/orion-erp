@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getDb, getSessionUser, isSameOriginJson } from '@/lib/auth';
-import { parseKotaText } from '@/lib/kota-shared';
+import { KotaConfig, parseKotaText, sameShape, sumConfigs } from '@/lib/kota-shared';
 import { ensureKotaTables, loadKotaState, newId, newToken } from '@/lib/kota';
 
 export const dynamic = 'force-dynamic';
@@ -44,7 +44,7 @@ export async function GET(req: Request) {
 
 type Body =
   | { action: 'create'; name: string; code?: string; points: string[]; text: string }
-  | { action: 'baseline'; projectId: string; text: string }
+  | { action: 'baseline'; projectId: string; text?: string; pointTexts?: Record<string, string> }
   | { action: 'regenToken'; pointId: string }
   | { action: 'addPoint'; projectId: string; name: string }
   | { action: 'renamePoint'; pointId: string; name: string }
@@ -78,11 +78,34 @@ export async function POST(req: Request) {
         return NextResponse.json({ success: true, id });
       }
       case 'baseline': {
+        const pts = (await sql`SELECT id, name FROM kota_points WHERE project_id = ${body.projectId} ORDER BY sort, created_at`) as
+          { id: string; name: string }[];
+        if (!pts.length) return bad('Proje bulunamadı');
+        if (body.pointTexts) {
+          // Nokta bazlı kota: her noktanın kendi kalanı; proje kalanı bunların toplamı
+          const cfgs: KotaConfig[] = [];
+          for (const pt of pts) {
+            const parsed = parseKotaText(String(body.pointTexts[pt.id] || ''));
+            if (!parsed.config) return bad(`${pt.name}: ${parsed.error || 'kota okunamadı'}`);
+            if (cfgs.length) {
+              const diff = sameShape(cfgs[0], parsed.config);
+              if (diff) return bad(`${pt.name}: ${diff} (${pts[0].name} ile aynı satırlar olmalı)`);
+            }
+            cfgs.push(parsed.config);
+          }
+          const total = sumConfigs(cfgs);
+          total.note = cfgs[0].note;
+          for (const [i, pt] of pts.entries()) {
+            await sql`UPDATE kota_points SET config = ${JSON.stringify(cfgs[i])}::jsonb WHERE id = ${pt.id}`;
+          }
+          await sql`UPDATE kota_projects SET config = ${JSON.stringify(total)}::jsonb, baseline_at = NOW() WHERE id = ${body.projectId}`;
+          return NextResponse.json({ success: true });
+        }
         const parsed = parseKotaText(String(body.text || ''));
         if (!parsed.config) return bad(parsed.error || 'Kota okunamadı');
-        const rows = await sql`UPDATE kota_projects SET config = ${JSON.stringify(parsed.config)}::jsonb, baseline_at = NOW()
-                               WHERE id = ${body.projectId} RETURNING id`;
-        if (!rows.length) return bad('Proje bulunamadı');
+        await sql`UPDATE kota_points SET config = NULL WHERE project_id = ${body.projectId}`;
+        await sql`UPDATE kota_projects SET config = ${JSON.stringify(parsed.config)}::jsonb, baseline_at = NOW()
+                  WHERE id = ${body.projectId}`;
         return NextResponse.json({ success: true });
       }
       case 'regenToken': {

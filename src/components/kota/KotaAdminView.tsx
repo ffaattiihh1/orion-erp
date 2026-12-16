@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import * as XLSX from 'xlsx';
-import { KotaState, fmtTr, kotaToText, parseKotaText } from '@/lib/kota-shared';
+import { KotaState, fmtTr, kotaToText, parseKotaText, viewForPoint } from '@/lib/kota-shared';
 import { EntryList, KotaBoard, entrySummary, remainingOf, totalRemaining } from './KotaBoard';
 
 const BASE_URL = (process.env.NEXT_PUBLIC_KOTA_BASE_URL || 'https://kota.orionarastirma.com').replace(/\/$/, '');
@@ -111,6 +111,8 @@ function ProjectCard({ item, reload }: { item: Item; reload: () => void }) {
   const { state, tokens } = item;
   const [open, setOpen] = useState<'none' | 'kota' | 'kalan' | 'kayit'>('none');
   const [text, setText] = useState('');
+  const [perPoint, setPerPoint] = useState(false);
+  const [pointTexts, setPointTexts] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<string | null>(null);
   const [confirmRegen, setConfirmRegen] = useState<string | null>(null);
   const [newPoint, setNewPoint] = useState('');
@@ -173,7 +175,15 @@ function ProjectCard({ item, reload }: { item: Item; reload: () => void }) {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button onClick={() => { setText(kotaToText(state.config, state.used, state.usedSplit)); setOpen(open === 'kota' ? 'none' : 'kota'); }} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-sm font-semibold">Kalanı güncelle</button>
+          <button onClick={() => {
+            setText(kotaToText(state.config, state.used, state.usedSplit));
+            setPerPoint(!!state.pointQuota);
+            setPointTexts(Object.fromEntries(state.points.map(p => {
+              const pq = state.pointQuota?.[p.id];
+              return [p.id, pq ? kotaToText(pq.config, pq.used, pq.usedSplit) : ''];
+            })));
+            setOpen(open === 'kota' ? 'none' : 'kota');
+          }} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-sm font-semibold">Kalanı güncelle</button>
           <button onClick={() => setOpen(open === 'kalan' ? 'none' : 'kalan')} className="px-3 py-1.5 rounded-lg border border-gray-300 text-sm">Kalan kota</button>
           <button onClick={() => setOpen(open === 'kayit' ? 'none' : 'kayit')} className="px-3 py-1.5 rounded-lg border border-gray-300 text-sm">Kayıtlar</button>
           <button onClick={exportExcel} className="px-3 py-1.5 rounded-lg border border-gray-300 text-sm">Excel indir</button>
@@ -223,14 +233,43 @@ function ProjectCard({ item, reload }: { item: Item; reload: () => void }) {
             iField&apos;daki <b>şu anki kalanı</b> yazın. Kaydedince SPV ekranları bu sayıdan başlar; bundan önceki kayıtlar artık kalandan düşmez
             (iField zaten saymıştır). Kutu, sitedeki şu anki kalanla dolu açılır.
           </p>
-          <TextBox value={text} onChange={setText} />
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={perPoint} onChange={e => setPerPoint(e.target.checked)} />
+            Nokta bazlı kota (her nokta kendi kalanından düşer)
+          </label>
+          {perPoint ? (
+            <div className="grid lg:grid-cols-2 gap-3">
+              {state.points.map(p => (
+                <div key={p.id}>
+                  <h4 className="text-sm font-bold mb-1" style={{ color: p.color }}>{p.name} kalanı</h4>
+                  <TextBox value={pointTexts[p.id] ?? ''} onChange={v => setPointTexts(t => ({ ...t, [p.id]: v }))} />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <TextBox value={text} onChange={setText} />
+          )}
           <button
-            onClick={async () => { if (await run({ action: 'baseline', projectId: state.project.id, text }, 'Kalan kota güncellendi')) setOpen('none'); }}
+            onClick={async () => {
+              const body = perPoint
+                ? { action: 'baseline', projectId: state.project.id, pointTexts }
+                : { action: 'baseline', projectId: state.project.id, text };
+              if (await run(body, 'Kalan kota güncellendi')) setOpen('none');
+            }}
             className="px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold"
           >Kaydet ve yayınla</button>
         </div>
       )}
-      {open === 'kalan' && <KotaBoard state={state} />}
+      {open === 'kalan' && (state.pointQuota ? (
+        <div className="grid lg:grid-cols-2 gap-4">
+          {state.points.map(p => (
+            <div key={p.id}>
+              <h4 className="font-bold mb-2" style={{ color: p.color }}>{p.name} — kalan {totalRemaining(viewForPoint(state, p.id))}</h4>
+              <KotaBoard state={viewForPoint(state, p.id)} />
+            </div>
+          ))}
+        </div>
+      ) : <KotaBoard state={state} />)}
       {open === 'kayit' && (
         <EntryList
           state={state}

@@ -13,6 +13,10 @@ kendi linki var (`https://kota.orionarastirma.com/k/<anahtar>`). Link sızarsa y
 `kota.` ile başlayan alan adında yalnızca `/k/...` ve `/api/kota/k/...` açılır; ERP ekranları ve API'leri
 bu adresten erişilemez (`src/proxy.ts`).
 
+## Nokta bazlı kota
+Yönetimde "Kalanı güncelle" → "Nokta bazlı kota" işaretlenirse her noktaya ayrı kalan yazılır; her nokta
+kendi payından düşer, proje kalanı ikisinin toplamıdır. İşaret kaldırılırsa tek ortak kalana döner.
+
 ## Kalan kota metni
 ```
 @NOT: SPV ekranında görünen not (isteğe bağlı)

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { KotaEntry, KotaState, NO_SPLIT, fmtTr } from '@/lib/kota-shared';
+import { KotaEntry, KotaState, NO_SPLIT, fmtTr, viewForPoint } from '@/lib/kota-shared';
 import { EntryList, KotaBoard, remainingOf, splitRemaining, totalRemaining } from './KotaBoard';
 
 const POLL_MS = 8000;
@@ -61,9 +61,11 @@ export default function KotaPointView({ token }: { token: string }) {
     );
   }
 
-  const cfg = state.config;
-  const hasSplit = !!cfg.splitTitle;
   const me = state.me!;
+  const perPoint = !!state.pointQuota;
+  const mine = viewForPoint(state, me.pointId);   // nokta bazlı kotada kendi payı, değilse ortak kalan
+  const cfg = mine.config;
+  const hasSplit = !!cfg.splitTitle;
   const mePoint = state.points.find(p => p.id === me.pointId);
   const effSplit = hasSplit ? split : NO_SPLIT;
   const missing = [
@@ -129,7 +131,7 @@ export default function KotaPointView({ token }: { token: string }) {
   };
 
   const optLeft = (section: string, label: string) => {
-    const r = remainingOf(state, section, label);
+    const r = remainingOf(mine, section, label);
     return hasSplit && split ? r.per[split] : r.total;
   };
 
@@ -150,19 +152,26 @@ export default function KotaPointView({ token }: { token: string }) {
         </div>
         <div className="mt-2 grid grid-cols-3 gap-2 text-center">
           <div className="bg-white rounded-xl border border-gray-200 py-2">
-            <div className="text-2xl font-bold">{totalRemaining(state)}</div>
-            <div className="text-[11px] text-gray-500">toplam kalan</div>
+            <div className="text-2xl font-bold">{totalRemaining(mine)}</div>
+            <div className="text-[11px] text-gray-500">{perPoint ? 'sizin kalanınız' : 'toplam kalan'}</div>
           </div>
           {state.points.slice(0, 2).map(p => (
             <div key={p.id} className="bg-white rounded-xl border border-gray-200 py-2" style={{ borderTop: `3px solid ${p.color}` }}>
               <div className="text-2xl font-bold">{p.today}</div>
-              <div className="text-[11px] text-gray-500 truncate px-1">{p.name}{p.id === me.pointId ? ' (siz)' : ''} · bugün</div>
+              <div className="text-[11px] text-gray-500 truncate px-1">{p.name}{p.id === me.pointId ? ' (siz)' : ''}</div>
+              <div className="text-[10px] text-gray-400">bugün yapılan</div>
             </div>
           ))}
         </div>
         {state.points.length > 2 && (
           <p className="text-xs text-gray-600 mt-1">
             {state.points.slice(2).map(p => `${p.name}: ${p.today} (bugün)`).join(' · ')}
+          </p>
+        )}
+        {perPoint && (
+          <p className="text-xs text-gray-600 mt-1">
+            Her noktanın kendi kotası var. İki noktanın toplam kalanı: {totalRemaining(state)}
+            {state.points.filter(p => p.id !== me.pointId).map(p => ` · ${p.name} kalan: ${totalRemaining(viewForPoint(state, p.id))}`).join('')}
           </p>
         )}
         {state.project.note && <p className="mt-2 text-sm bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">{state.project.note}</p>}
@@ -194,7 +203,7 @@ export default function KotaPointView({ token }: { token: string }) {
               <h3 className="text-sm font-bold mb-2">{cfg.splitTitle}</h3>
               <div className="grid grid-cols-2 gap-2">
                 {cfg.split.map(s => {
-                  const left = splitRemaining(state, s.key);
+                  const left = splitRemaining(mine, s.key);
                   const sel = split === s.key;
                   return (
                     <button
@@ -273,7 +282,7 @@ export default function KotaPointView({ token }: { token: string }) {
         </div>
       )}
 
-      {tab === 'kota' && <KotaBoard state={state} />}
+      {tab === 'kota' && <KotaBoard state={mine} />}
 
       {tab === 'liste' && (
         <div className="space-y-2">

@@ -55,6 +55,12 @@ export interface KotaState {
   /** doneBy[bölüm][seçenek] = her noktanın yaptığı sayı (nokta sırasıyla) */
   doneBy: Record<string, Record<string, number[]>>;
   entries: KotaEntry[];
+  /** Nokta bazlı kota varsa: her noktanın kendi kalanı ve kendi yaptıkları */
+  pointQuota?: Record<string, {
+    config: KotaConfig;
+    used: Record<string, Record<string, Record<string, number>>>;
+    usedSplit: Record<string, number>;
+  }>;
   me?: { pointId: string; pointName: string };
   serverTime: string;
 }
@@ -156,4 +162,47 @@ export function kotaToText(cfg: KotaConfig, used?: KotaState['used'], usedSplit?
     }
   }
   return out.join('\n');
+}
+
+/** Nokta bazlı kotada bir noktanın kendi görünümü (kalan = noktanın kendi payı). */
+export function viewForPoint(state: KotaState, pointId: string): KotaState {
+  const pq = state.pointQuota?.[pointId];
+  if (!pq) return state;
+  const idx = state.points.findIndex(p => p.id === pointId);
+  const doneBy: KotaState['doneBy'] = {};
+  for (const [sec, opts] of Object.entries(state.doneBy)) {
+    doneBy[sec] = {};
+    for (const [o, arr] of Object.entries(opts)) doneBy[sec][o] = arr.map((n, i) => (i === idx ? n : 0));
+  }
+  return { ...state, config: pq.config, used: pq.used, usedSplit: pq.usedSplit, doneBy };
+}
+
+/** Aynı yapıdaki kota metinlerini toplar (nokta paylarından proje toplamı). */
+export function sumConfigs(cfgs: KotaConfig[]): KotaConfig {
+  const base = JSON.parse(JSON.stringify(cfgs[0])) as KotaConfig;
+  for (const c of cfgs.slice(1)) {
+    base.split.forEach(s => { s.rem += c.split.find(x => x.key === s.key)?.rem ?? 0; });
+    base.sections.forEach(sec => {
+      const cs = c.sections.find(x => x.title === sec.title);
+      sec.options.forEach(o => {
+        const co = cs?.options.find(x => x.label === o.label);
+        for (const k of Object.keys(o.rem)) o.rem[k] += co?.rem[k] ?? 0;
+      });
+    });
+  }
+  return base;
+}
+
+/** İki kota aynı bölüm/satır/rotasyon yapısında mı? Değilse hata metni. */
+export function sameShape(a: KotaConfig, b: KotaConfig): string | null {
+  const ka = a.split.map(s => s.key).join('|'), kb = b.split.map(s => s.key).join('|');
+  if (ka !== kb) return 'Rotasyonlar aynı değil';
+  for (const sec of a.sections) {
+    const o = b.sections.find(x => x.title === sec.title);
+    if (!o) return `"${sec.title}" bölümü eksik`;
+    const la = sec.options.map(x => x.label).join('|'), lb = o.options.map(x => x.label).join('|');
+    if (la !== lb) return `"${sec.title}" satırları aynı değil`;
+  }
+  if (a.sections.length !== b.sections.length) return 'Bölüm sayısı aynı değil';
+  return null;
 }
