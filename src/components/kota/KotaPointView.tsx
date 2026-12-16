@@ -187,11 +187,11 @@ export default function KotaPointView({ token }: { token: string }) {
       </header>
 
       <nav className="sticky top-0 z-10 bg-gray-50 py-1 mb-2 grid grid-cols-3 gap-1">
-        {([['kayit', 'Yeni görüşme'], ['kota', 'Kalan kota'], ['liste', 'Kayıtlar']] as const).map(([k, l]) => (
+        {([['kayit', 'Yeni kayıt'], ['kota', 'Kalan kota'], ['liste', 'Kayıtlar']] as const).map(([k, l]) => (
           <button
             key={k}
             onClick={() => setTab(k)}
-            className={`py-2 rounded-lg text-sm font-semibold ${tab === k ? 'bg-gray-900 text-white' : 'bg-white border border-gray-200'}`}
+            className={`py-2 px-1 rounded-lg text-sm font-semibold whitespace-nowrap ${tab === k ? 'bg-gray-900 text-white' : 'bg-white border border-gray-200'}`}
           >{l}</button>
         ))}
       </nav>

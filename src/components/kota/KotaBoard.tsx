@@ -91,23 +91,25 @@ export function KotaBoard({ state }: { state: KotaState }) {
               const done = state.doneBy[sec.title]?.[o.label] ?? [];
               const anyOver = Object.values(r.per).some(v => v < 0);
               return (
-                <div key={o.label} className="px-3 py-2 grid grid-cols-[minmax(0,9rem)_3rem_1fr] gap-2 items-start">
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold leading-tight">{o.label}</div>
-                    {hasSplit && (
-                      <div className="text-[11px] text-gray-500 leading-tight mt-0.5">
-                        {state.config.split.map(s => (
-                          <span key={s.key} className={`mr-1.5 ${r.per[s.key] <= 0 ? 'text-red-600 font-semibold' : ''}`}>
-                            {s.key}: {r.per[s.key] < 0 ? `+${-r.per[s.key]}` : r.per[s.key]}
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                <div key={o.label} className="px-3 py-2">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold leading-tight break-words">{o.label}</div>
+                      {hasSplit && (
+                        <div className="text-[11px] text-gray-500 leading-tight mt-0.5 whitespace-nowrap">
+                          {state.config.split.map(s => (
+                            <span key={s.key} className={`mr-2 ${r.per[s.key] <= 0 ? 'text-red-600 font-semibold' : ''}`}>
+                              {s.key}: {r.per[s.key] < 0 ? `+${-r.per[s.key]}` : r.per[s.key]}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <div className={`shrink-0 text-right font-bold leading-none ${r.total === 0 ? 'text-red-600 text-xs pt-1' : 'text-lg'}`}>
+                      {r.total === 0 ? (anyOver ? 'FAZLA' : 'TAMAM') : r.total}
+                    </div>
                   </div>
-                  <div className={`text-center text-lg font-bold leading-none pt-0.5 ${r.total === 0 ? 'text-red-600' : ''}`}>
-                    {r.total === 0 ? <span className="text-[11px]">{anyOver ? 'FAZLA' : 'TAMAM'}</span> : r.total}
-                  </div>
-                  <Boxes base={r.base} inBase={r.inBase} done={done} colors={colors} />
+                  {r.base > 0 && <div className="mt-1.5"><Boxes base={r.base} inBase={r.inBase} done={done} colors={colors} /></div>}
                 </div>
               );
             })}
