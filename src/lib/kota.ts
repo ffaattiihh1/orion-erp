@@ -167,6 +167,40 @@ export async function loadKotaState(projectId: string, opts: { allEntries?: bool
     };
   });
 
+  // Nokta bazlı kotada bir noktanın payını aşan kaydı (fazla) diğer noktaların kalanından düşülür.
+  // Yüklemedeki eski fazlalar zaten diğer noktanın kalanına yansıtıldığı için yalnız yeni fazla taşınır.
+  if (perPoint) {
+    const ids = points.map(pt => pt.id);
+    const spill = (get: (pq: (typeof pointQuota)[string]) => { base: number; used: number },
+                   add: (pq: (typeof pointQuota)[string], n: number) => void) => {
+      const extra = new Map<string, number>();
+      for (const id of ids) {
+        const { base, used: u } = get(pointQuota[id]);
+        const over = u - Math.max(base, 0);
+        if (over <= 0) continue;
+        for (const other of ids) if (other !== id) extra.set(other, (extra.get(other) ?? 0) + over);
+      }
+      for (const [id, n] of extra) add(pointQuota[id], n);
+    };
+    for (const sp of cfg.split) {
+      spill(pq => ({ base: pq.config.split.find(x => x.key === sp.key)?.rem ?? 0, used: pq.usedSplit[sp.key] ?? 0 }),
+            (pq, n) => { pq.usedSplit[sp.key] = (pq.usedSplit[sp.key] ?? 0) + n; });
+    }
+    for (const sec of cfg.sections) {
+      for (const o of sec.options) {
+        for (const sp of cfg.split) {
+          spill(pq => ({
+            base: pq.config.sections.find(x => x.title === sec.title)?.options.find(x => x.label === o.label)?.rem[sp.key] ?? 0,
+            used: pq.used[sec.title]?.[o.label]?.[sp.key] ?? 0,
+          }), (pq, n) => {
+            const cell = pq.used[sec.title]?.[o.label];
+            if (cell) cell[sp.key] = (cell[sp.key] ?? 0) + n;
+          });
+        }
+      }
+    }
+  }
+
   return {
     project: { id: p.id, name: p.name, code: p.code, baselineAt, note: cfg.note ?? null, active: p.active },
     config: cfg,

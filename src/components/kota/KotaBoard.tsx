@@ -36,6 +36,8 @@ function Boxes({ base, inBase, done, colors }: { base: number; inBase: number; d
   const all: string[] = [];
   done.forEach((n, i) => { for (let j = 0; j < n; j++) all.push(colors[i]); });
   const cells: (string | null)[] = all.slice(0, inBase);
+  // Diğer noktanın fazlasından düşülenler gri görünür
+  while (cells.length < inBase) cells.push('#9ca3af');
   const over = all.length - cells.length;
   while (cells.length < base) cells.push(null);
   const groups: (string | null)[][] = [];
