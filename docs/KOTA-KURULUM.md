@@ -7,7 +7,8 @@ kendi linki var (`https://kota.orionarastirma.com/k/<anahtar>`). Link sızarsa y
 - `/k/<anahtar>` — SPV: Yeni görüşme (rotasyon + her kırılımdan bir seçim + görüşmeci adı → Kaydet),
   Kalan kota (kağıttaki gibi kutular; dolanlar nokta rengiyle), Kayıtlar (kendi kaydını Geri al / Düzelt).
   8 sn'de bir kendini yeniler, iki nokta aynı kalanı görür.
-- `/kota/yonetim` — yalnızca ERP yöneticisi (ERP oturumu gerekir; ERP'nin kendi adresinden açılır):
+- `kota.orionarastirma.com/yonetim?anahtar=<KOTA_ADMIN_KEY>` — yönetim (giriş yok; anahtar bir kez okunur,
+  tarayıcıda saklanır). Anahtar Vercel ortam değişkeni `KOTA_ADMIN_KEY` (en az 24 karakter). ERP yönetici oturumu da kabul edilir:
   proje oluşturma, linkler, "Kalanı güncelle" (her sabah iField kalanı), Kalan kota, Kayıtlar (her kaydı geri alabilir), Excel indir.
 
 `kota.` ile başlayan alan adında yalnızca `/k/...` ve `/api/kota/k/...` açılır; ERP ekranları ve API'leri

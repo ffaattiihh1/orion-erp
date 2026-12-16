@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import Link from 'next/link';
 import * as XLSX from 'xlsx';
 import { KotaState, fmtTr, kotaToText, parseKotaText, viewForPoint } from '@/lib/kota-shared';
 import { EntryList, KotaBoard, entrySummary, remainingOf, totalRemaining } from './KotaBoard';
@@ -10,10 +9,31 @@ const BASE_URL = (process.env.NEXT_PUBLIC_KOTA_BASE_URL || 'https://kota.orionar
 
 interface Item { state: KotaState; tokens: Record<string, string> }
 
+const KEY_STORE = 'kota_yonetim_anahtar';
+
+/** Yönetici anahtarı: linkteki ?anahtar=… bir kez okunur, tarayıcıda saklanır, adres çubuğundan silinir. */
+function adminKey(): string {
+  if (typeof window === 'undefined') return '';
+  const url = new URL(window.location.href);
+  const fromUrl = url.searchParams.get('anahtar');
+  if (fromUrl) {
+    try { localStorage.setItem(KEY_STORE, fromUrl); } catch {}
+    url.searchParams.delete('anahtar');
+    window.history.replaceState(null, '', url.toString());
+    return fromUrl;
+  }
+  try { return localStorage.getItem(KEY_STORE) || ''; } catch { return ''; }
+}
+
+function authHeaders(): Record<string, string> {
+  const k = adminKey();
+  return k ? { 'x-kota-anahtar': k } : {};
+}
+
 async function post(body: unknown) {
   const res = await fetch('/api/kota/yonetim', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
   });
   return res.json() as Promise<{ success: boolean; error?: string; id?: string }>;
@@ -34,7 +54,7 @@ export default function KotaAdminView() {
 
   const load = useCallback(async () => {
     try {
-      const res = await fetch('/api/kota/yonetim', { cache: 'no-store' });
+      const res = await fetch('/api/kota/yonetim', { cache: 'no-store', headers: authHeaders() });
       if (res.status === 401) { setDenied(true); return; }
       const json = await res.json();
       if (!json.success) { setError(json.error); return; }
@@ -56,8 +76,7 @@ export default function KotaAdminView() {
       <main className="min-h-screen flex items-center justify-center p-6 text-center">
         <div className="space-y-3">
           <h1 className="text-lg font-bold">Kota yönetimi</h1>
-          <p className="text-gray-600">Bu sayfa için ERP&apos;ye yönetici olarak giriş yapın.</p>
-          <Link href="/" className="inline-block px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold">Giriş ekranı</Link>
+          <p className="text-gray-600">Bu sayfa yalnızca yönetici linkiyle (…/yonetim?anahtar=…) açılır.</p>
         </div>
       </main>
     );
@@ -70,7 +89,6 @@ export default function KotaAdminView() {
           <h1 className="text-2xl font-bold">Kota Takip — Yönetim</h1>
           <p className="text-sm text-gray-600">SPV linkleri {BASE_URL}/k/… adresinden açılır, giriş gerekmez.</p>
         </div>
-        <Link href="/" className="text-sm text-blue-700 hover:underline">ERP&apos;ye dön</Link>
       </header>
       {error && <p className="text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}
       {!items && !error && <p className="text-gray-500">Yükleniyor…</p>}
@@ -130,7 +148,7 @@ function ProjectCard({ item, reload }: { item: Item; reload: () => void }) {
   };
 
   const exportExcel = async () => {
-    const res = await fetch(`/api/kota/yonetim?proje=${encodeURIComponent(state.project.id)}&tum=1`, { cache: 'no-store' });
+    const res = await fetch(`/api/kota/yonetim?proje=${encodeURIComponent(state.project.id)}&tum=1`, { cache: 'no-store', headers: authHeaders() });
     const json = await res.json();
     if (!json.success || !json.data?.[0]) { setMsg('Excel için veri alınamadı'); return; }
     const s: KotaState = json.data[0].state;

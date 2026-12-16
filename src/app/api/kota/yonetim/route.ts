@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { getDb, getSessionUser, isSameOriginJson } from '@/lib/auth';
 import { KotaConfig, parseKotaText, sameShape, sumConfigs } from '@/lib/kota-shared';
@@ -5,9 +6,20 @@ import { ensureKotaTables, loadKotaState, newId, newToken } from '@/lib/kota';
 
 export const dynamic = 'force-dynamic';
 
-async function requireAdmin() {
-  const user = await getSessionUser();
-  return user && user.role === 'admin' ? user : null;
+/** Yönetici: KOTA_ADMIN_KEY ile eşleşen gizli anahtar (x-kota-anahtar başlığı) ya da ERP yönetici oturumu. */
+async function requireAdmin(req: Request): Promise<boolean> {
+  const key = process.env.KOTA_ADMIN_KEY || '';
+  const given = req.headers.get('x-kota-anahtar') || '';
+  if (key.length >= 24 && given.length === key.length &&
+      crypto.timingSafeEqual(Buffer.from(given), Buffer.from(key))) {
+    return true;
+  }
+  try {
+    const user = await getSessionUser();
+    return !!user && user.role === 'admin';
+  } catch {
+    return false;
+  }
 }
 
 const deny = () => NextResponse.json({ success: false, error: 'Yalnızca yönetici' }, { status: 401 });
@@ -16,7 +28,7 @@ const bad = (error: string) => NextResponse.json({ success: false, error }, { st
 /** Tüm projeler, noktalar (linkleriyle) ve canlı durum. ?proje=<id>&tum=1 → tüm kayıtlar (Excel için). */
 export async function GET(req: Request) {
   try {
-    if (!(await requireAdmin())) return deny();
+    if (!(await requireAdmin(req))) return deny();
     await ensureKotaTables();
     const sql = getDb();
     const url = new URL(req.url);
@@ -54,7 +66,7 @@ type Body =
 export async function POST(req: Request) {
   if (!isSameOriginJson(req)) return NextResponse.json({ success: false, error: 'Geçersiz istek' }, { status: 403 });
   try {
-    if (!(await requireAdmin())) return deny();
+    if (!(await requireAdmin(req))) return deny();
     await ensureKotaTables();
     const sql = getDb();
     const body = (await req.json().catch(() => null)) as Body | null;
