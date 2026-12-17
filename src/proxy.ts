@@ -5,6 +5,7 @@ import type { NextRequest } from 'next/server';
 // API'leri bu alan adından erişilemez. Diğer alan adlarında hiçbir şey değişmez.
 export function proxy(request: NextRequest) {
   const host = (request.headers.get('x-forwarded-host') || request.headers.get('host') || '').toLowerCase();
+  if (host.startsWith('basvuru.')) return basvuruHost(request);
   if (!host.startsWith('kota.')) return NextResponse.next();
 
   const { pathname } = request.nextUrl;
@@ -20,6 +21,19 @@ export function proxy(request: NextRequest) {
   const url = request.nextUrl.clone();
   url.pathname = '/kota';
   url.search = '';
+  return NextResponse.rewrite(url);
+}
+
+// basvuru.orionarastirma.com: ana sayfa = saha ekibi başvuru formu, /yonetim = gizli anahtarlı başvuru listesi.
+function basvuruHost(request: NextRequest) {
+  const { pathname } = request.nextUrl;
+  if (pathname.startsWith('/api/basvuru') || pathname === '/orion-logo-white.png') return NextResponse.next();
+  if (pathname.startsWith('/api/')) {
+    return NextResponse.json({ success: false, error: 'Bulunamadı' }, { status: 404 });
+  }
+  const url = request.nextUrl.clone();
+  url.pathname = pathname === '/yonetim' ? '/basvuru/yonetim' : '/basvuru';
+  if (pathname !== '/yonetim') url.search = '';
   return NextResponse.rewrite(url);
 }
 

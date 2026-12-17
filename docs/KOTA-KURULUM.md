@@ -44,3 +44,9 @@ Yönetimde projenin **iField'dan yenile** düğmesi:
 
 Kalan = noktanın kendi hedefi − kendi tamamlananı; bir noktanın fazlası diğer noktaların aynı hücresinden düşülür.
 Sayılar adreste `#` sonrasında taşınır (sunucuya gitmez); yükleme yönetici anahtarıyla yapılır. iField oturumu Fatih'in tarayıcısındaki oturumdur, sunucu iField'a girmez.
+
+# Saha ekibi başvuru formu — basvuru.orionarastirma.com
+
+- `basvuru.orionarastirma.com` → başvuru formu (5 adım, Orion tasarımı). Başvurular Neon'da `saha_basvurulari` tablosuna düşer (ilk istekte oluşur).
+- `basvuru.orionarastirma.com/yonetim?anahtar=<KOTA_ADMIN_KEY>` → başvuru listesi: arama, durum (Yeni/Arandı/Uygun/Yedek/Elendi), not, WhatsApp'tan yaz, Excel indir, KVKK silme talebi için sil. Anahtar kota yönetimiyle aynıdır, tarayıcıda saklanır.
+- Alanlar ve doğrulama: `src/lib/basvuru-shared.ts`. Yayına alma: Vercel Domains'e `basvuru.orionarastirma.com` + Turhost'ta `basvuru` CNAME (kota ile aynı hedef).
