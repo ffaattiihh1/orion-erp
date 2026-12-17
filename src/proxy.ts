@@ -5,6 +5,10 @@ import type { NextRequest } from 'next/server';
 // API'leri bu alan adından erişilemez. Diğer alan adlarında hiçbir şey değişmez.
 export function proxy(request: NextRequest) {
   const host = (request.headers.get('x-forwarded-host') || request.headers.get('host') || '').toLowerCase();
+  // basvuru.orionarastirma.com: başvuru formu saha paneline taşındı; bütün istekler yeni adrese yönlenir.
+  if (host.startsWith('basvuru.')) {
+    return NextResponse.redirect('https://saha.orionarastirma.com/basvuru/kktc-2026-12', 302);
+  }
   if (!host.startsWith('kota.')) return NextResponse.next();
 
   const { pathname } = request.nextUrl;
