@@ -206,3 +206,55 @@ export function sameShape(a: KotaConfig, b: KotaConfig): string | null {
   if (a.sections.length !== b.sections.length) return 'Bölüm sayısı aynı değil';
   return null;
 }
+
+/** iField bağlantısı: kota yapısı sayfasının adresi için müşteri/form no ve her noktanın kota no'su. */
+export interface KotaIfield {
+  clientId: string;
+  formId: string;
+  quotas: Record<string, string>;   // nokta id → iField quotaid (örnek nokta büyüteci)
+}
+
+/**
+ * iField kota yapısından okunan [hedef, tamamlandı] satırlarını kota yapısına çevirir.
+ * Sıra iField'daki gibi: her bölümde önce 1. rotasyonun satırları, sonra 2.'nin; en sonda rotasyon satırları.
+ * Bir noktanın fazlası (eksi kalan) diğer noktaların aynı hücresinden düşülür.
+ */
+export function configsFromIfield(
+  shape: KotaConfig,
+  rowsByPoint: Record<string, [number, number][]>,
+): { configs?: Record<string, KotaConfig>; error?: string } {
+  const keys = shape.split.map(s => s.key);
+  const nOpt = shape.sections.reduce((a, s) => a + s.options.length, 0);
+  const want = nOpt * keys.length + (shape.splitTitle ? keys.length : 0);
+  const raw: Record<string, KotaConfig> = {};
+  for (const [pid, rows] of Object.entries(rowsByPoint)) {
+    if (!Array.isArray(rows) || rows.length !== want) {
+      return { error: `iField'dan ${rows?.length ?? 0} satır geldi, ${want} bekleniyordu (kota yapısı değişmiş olabilir)` };
+    }
+    if (!rows.every(r => Array.isArray(r) && r.length === 2 && r.every(Number.isFinite))) return { error: 'iField verisi okunamadı' };
+    const cfg = JSON.parse(JSON.stringify(shape)) as KotaConfig;
+    let i = 0;
+    for (const sec of cfg.sections) {
+      for (const k of keys) {
+        for (const o of sec.options) { const [h, t] = rows[i++]; o.rem[k] = h - t; }
+      }
+    }
+    if (cfg.splitTitle) for (const sp of cfg.split) { const [h, t] = rows[i++]; sp.rem = h - t; }
+    else cfg.split = [{ key: keys[0], rem: cfg.sections[0]?.options.reduce((a, o) => a + (o.rem[keys[0]] ?? 0), 0) ?? 0 }];
+    raw[pid] = cfg;
+  }
+  const ids = Object.keys(raw);
+  const out: Record<string, KotaConfig> = {};
+  for (const pid of ids) {
+    const cfg = JSON.parse(JSON.stringify(raw[pid])) as KotaConfig;
+    for (const other of ids.filter(x => x !== pid)) {
+      const oc = raw[other];
+      cfg.split.forEach((sp, si) => { sp.rem -= Math.max(0, -(oc.split[si]?.rem ?? 0)); });
+      cfg.sections.forEach((sec, a) => sec.options.forEach((o, b) => {
+        for (const k of keys) o.rem[k] -= Math.max(0, -(oc.sections[a].options[b].rem[k] ?? 0));
+      }));
+    }
+    out[pid] = cfg;
+  }
+  return { configs: out };
+}

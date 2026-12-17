@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { getDb, getSessionUser, isSameOriginJson } from '@/lib/auth';
-import { KotaConfig, parseKotaText, sameShape, sumConfigs } from '@/lib/kota-shared';
+import { KotaConfig, KotaIfield, configsFromIfield, fmtTr, parseKotaText, sameShape, sumConfigs } from '@/lib/kota-shared';
 import { ensureKotaTables, loadKotaState, newId, newToken } from '@/lib/kota';
 
 export const dynamic = 'force-dynamic';
@@ -38,6 +38,7 @@ export async function GET(req: Request) {
       : await sql`SELECT id FROM kota_projects ORDER BY active DESC, created_at DESC`) as { id: string }[];
     const points = (await sql`SELECT id, project_id, name, token FROM kota_points`) as
       { id: string; project_id: string; name: string; token: string }[];
+    const ifields = (await sql`SELECT id, ifield FROM kota_projects`) as { id: string; ifield: KotaIfield | null }[];
     const out = [];
     for (const p of projects) {
       const state = await loadKotaState(p.id, { allEntries: url.searchParams.get('tum') === '1' });
@@ -45,6 +46,7 @@ export async function GET(req: Request) {
       out.push({
         state,
         tokens: Object.fromEntries(points.filter(x => x.project_id === p.id).map(x => [x.id, x.token])),
+        ifield: ifields.find(x => x.id === p.id)?.ifield ?? null,
       });
     }
     return NextResponse.json({ success: true, data: out }, { headers: { 'Cache-Control': 'no-store' } });
@@ -61,7 +63,21 @@ type Body =
   | { action: 'addPoint'; projectId: string; name: string }
   | { action: 'renamePoint'; pointId: string; name: string }
   | { action: 'setActive'; projectId: string; active: boolean }
-  | { action: 'undo'; entryId: string; restore?: boolean };
+  | { action: 'undo'; entryId: string; restore?: boolean }
+  | { action: 'ifieldSettings'; projectId: string; ifield: KotaIfield }
+  | { action: 'ifieldSync'; projectId: string; rows: Record<string, [number, number][]> };
+
+/** Nokta bazlı kalanları kaydeder; proje kalanı bunların toplamı olur. */
+async function savePointConfigs(sql: ReturnType<typeof getDb>, projectId: string, pts: { id: string }[], cfgs: KotaConfig[]) {
+  const total = sumConfigs(cfgs);
+  total.note = cfgs[0].note;
+  for (const [i, pt] of pts.entries()) {
+    await sql`UPDATE kota_points SET config = ${JSON.stringify(cfgs[i])}::jsonb WHERE id = ${pt.id}`;
+  }
+  await sql`UPDATE kota_projects SET config = ${JSON.stringify(total)}::jsonb, baseline_at = NOW() WHERE id = ${projectId}`;
+}
+
+const digits = (v: unknown) => /^\d{1,12}$/.test(String(v ?? '').trim());
 
 export async function POST(req: Request) {
   if (!isSameOriginJson(req)) return NextResponse.json({ success: false, error: 'Geçersiz istek' }, { status: 403 });
@@ -105,12 +121,7 @@ export async function POST(req: Request) {
             }
             cfgs.push(parsed.config);
           }
-          const total = sumConfigs(cfgs);
-          total.note = cfgs[0].note;
-          for (const [i, pt] of pts.entries()) {
-            await sql`UPDATE kota_points SET config = ${JSON.stringify(cfgs[i])}::jsonb WHERE id = ${pt.id}`;
-          }
-          await sql`UPDATE kota_projects SET config = ${JSON.stringify(total)}::jsonb, baseline_at = NOW() WHERE id = ${body.projectId}`;
+          await savePointConfigs(sql, body.projectId, pts, cfgs);
           return NextResponse.json({ success: true });
         }
         const parsed = parseKotaText(String(body.text || ''));
@@ -119,6 +130,37 @@ export async function POST(req: Request) {
         await sql`UPDATE kota_projects SET config = ${JSON.stringify(parsed.config)}::jsonb, baseline_at = NOW()
                   WHERE id = ${body.projectId}`;
         return NextResponse.json({ success: true });
+      }
+      case 'ifieldSettings': {
+        const f = body.ifield || ({} as KotaIfield);
+        const pts = (await sql`SELECT id FROM kota_points WHERE project_id = ${body.projectId}`) as { id: string }[];
+        if (!pts.length) return bad('Proje bulunamadı');
+        if (!digits(f.clientId) || !digits(f.formId)) return bad('Müşteri no ve form no sayı olmalı');
+        const quotas: Record<string, string> = {};
+        for (const pt of pts) {
+          const q = String(f.quotas?.[pt.id] ?? '').trim();
+          if (!digits(q)) return bad('Her nokta için iField kota no (quotaid) girin');
+          quotas[pt.id] = q;
+        }
+        const clean: KotaIfield = { clientId: String(f.clientId).trim(), formId: String(f.formId).trim(), quotas };
+        await sql`UPDATE kota_projects SET ifield = ${JSON.stringify(clean)}::jsonb WHERE id = ${body.projectId}`;
+        return NextResponse.json({ success: true });
+      }
+      case 'ifieldSync': {
+        const [proj] = (await sql`SELECT config, ifield FROM kota_projects WHERE id = ${body.projectId}`) as
+          { config: KotaConfig; ifield: KotaIfield | null }[];
+        if (!proj) return bad('Proje bulunamadı');
+        const pts = (await sql`SELECT id, name FROM kota_points WHERE project_id = ${body.projectId} ORDER BY sort, created_at`) as
+          { id: string; name: string }[];
+        const rows = body.rows || {};
+        if (!pts.every(p => Array.isArray(rows[p.id]))) return bad('Her noktanın iField verisi gelmedi');
+        const res = configsFromIfield(proj.config, Object.fromEntries(pts.map(p => [p.id, rows[p.id]])));
+        if (!res.configs) return bad(res.error || 'iField verisi okunamadı');
+        const note = `Kota ${fmtTr(new Date().toISOString())} (iField'dan otomatik). Görüşmeci gelince tüm kutuları seçip Kaydet'e basın.`;
+        const cfgs = pts.map(p => ({ ...res.configs![p.id], note }));
+        await savePointConfigs(sql, body.projectId, pts, cfgs);
+        const remOf = (c: KotaConfig) => c.split.reduce((a, s) => a + s.rem, 0);
+        return NextResponse.json({ success: true, summary: pts.map((p, i) => ({ name: p.name, rem: remOf(cfgs[i]) })) });
       }
       case 'regenToken': {
         const rows = await sql`UPDATE kota_points SET token = ${newToken()} WHERE id = ${body.pointId} RETURNING id`;

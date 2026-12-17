@@ -43,6 +43,7 @@ export function ensureKotaTables(): Promise<void> {
           undone_at TIMESTAMPTZ
         )`;
       await sql`ALTER TABLE kota_points ADD COLUMN IF NOT EXISTS config JSONB`;
+      await sql`ALTER TABLE kota_projects ADD COLUMN IF NOT EXISTS ifield JSONB`;
       await sql`CREATE INDEX IF NOT EXISTS kota_entries_project_idx ON kota_entries (project_id, created_at)`;
     })().catch(err => {
       ready = null;
