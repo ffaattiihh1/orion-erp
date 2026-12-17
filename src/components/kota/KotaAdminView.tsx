@@ -1,13 +1,13 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { KotaState, fmtTr, kotaToText, parseKotaText, viewForPoint } from '@/lib/kota-shared';
+import { KotaIfield, KotaState, fmtTr, kotaToText, parseKotaText, viewForPoint } from '@/lib/kota-shared';
 import { EntryList, KotaBoard, entrySummary, remainingOf, totalRemaining } from './KotaBoard';
 
 const BASE_URL = (process.env.NEXT_PUBLIC_KOTA_BASE_URL || 'https://kota.orionarastirma.com').replace(/\/$/, '');
 
-interface Item { state: KotaState; tokens: Record<string, string> }
+interface Item { state: KotaState; tokens: Record<string, string>; ifield?: KotaIfield | null }
 
 const KEY_STORE = 'kota_yonetim_anahtar';
 
@@ -36,7 +36,42 @@ async function post(body: unknown) {
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
   });
-  return res.json() as Promise<{ success: boolean; error?: string; id?: string }>;
+  return res.json() as Promise<{ success: boolean; error?: string; id?: string; summary?: { name: string; rem: number }[] }>;
+}
+
+/**
+ * iField'da (Fatih'in açık oturumunda) çalışan yer imi: her noktanın kota yapısı sayfasını gizli çerçevede açar,
+ * hedef/tamamlandı sayılarını okur ve yönetim sayfasına #ifield=… ile getirir. Sayılar adres çubuğunda
+ * # sonrasında taşındığı için sunucuya gitmez; yükleme yönetim sayfasında anahtarla yapılır.
+ */
+function bookmarkletCode(projectId: string, f: KotaIfield, points: { id: string; name: string }[]): string {
+  const cfg = {
+    p: projectId,
+    u: BASE_URL + '/yonetim',
+    q: points.map(pt => [pt.id, pt.name, `/document.asp?alias=quota.structure.edit&clientid=${f.clientId}&quotaid=${f.quotas[pt.id]}&fid=${f.formId}`]),
+  };
+  const js = `(async()=>{const C=${JSON.stringify(cfg)};
+if(!/ifield/i.test(location.host)){alert('Önce iField sayfasını açın (giriş yapılmış olsun), sonra bu yer imine tıklayın.');return;}
+const b=document.createElement('div');b.style.cssText='position:fixed;top:10px;right:10px;z-index:99999;background:#2563eb;color:#fff;padding:10px 14px;border-radius:8px;font:14px sans-serif';document.body.appendChild(b);
+const read=(u)=>new Promise(res=>{const f=document.createElement('iframe');f.style.cssText='position:fixed;left:-9999px;width:1200px;height:800px';f.src=u;document.body.appendChild(f);let n=0,last=-1;const t=setInterval(()=>{n++;let r=[];try{r=[...f.contentDocument.querySelectorAll('tr')].map(tr=>[tr.textContent,[...tr.querySelectorAll('input')].slice(0,2).map(i=>i.value)]).filter(x=>x[1].length==2&&x[1].every(v=>/^-?\\d+$/.test(v))&&!/Total/i.test(x[0])).map(x=>x[1].map(Number));}catch(e){}const done=(r.length>2&&r.length===last)||n>60;last=r.length;if(done){clearInterval(t);setTimeout(()=>f.remove(),0);res(r);}},500);});
+const rows={};for(const [id,name,u] of C.q){b.textContent='Kota okunuyor: '+name+'…';rows[id]=await read(u);if(!rows[id].length){b.style.background='#dc2626';b.textContent=name+' okunamadı. iField oturumu açık mı?';return;}}
+b.textContent='Kota sitesine gönderiliyor…';window.open(C.u+'#ifield='+encodeURIComponent(JSON.stringify({p:C.p,rows})),'_blank');setTimeout(()=>b.remove(),3000);})();`;
+  return 'javascript:' + encodeURIComponent(js.replace(/\n/g, ''));
+}
+
+/** iField'dan gelen #ifield=… verisini yükler (yer imi bu sayfayı böyle açar). */
+async function syncFromHash(): Promise<string | null> {
+  if (typeof window === 'undefined' || !window.location.hash.startsWith('#ifield=')) return null;
+  const raw = window.location.hash.slice('#ifield='.length);
+  window.history.replaceState(null, '', window.location.pathname);
+  try {
+    const data = JSON.parse(decodeURIComponent(raw)) as { p: string; rows: Record<string, [number, number][]> };
+    const r = await post({ action: 'ifieldSync', projectId: data.p, rows: data.rows });
+    if (!r.success) return `iField'dan yenilenemedi: ${r.error || 'hata'}`;
+    return `iField'dan yenilendi: ${(r.summary || []).map(x => `${x.name} ${x.rem} kaldı`).join(', ')}`;
+  } catch {
+    return "iField verisi okunamadı";
+  }
 }
 
 const EXAMPLE = `@ROTASYON: F-M=75, M-F=90
@@ -51,6 +86,7 @@ export default function KotaAdminView() {
   const [items, setItems] = useState<Item[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [denied, setDenied] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -66,7 +102,11 @@ export default function KotaAdminView() {
   }, []);
 
   useEffect(() => {
-    const first = setTimeout(load, 0);
+    const first = setTimeout(async () => {
+      const m = await syncFromHash();
+      if (m) setSyncMsg(m);
+      load();
+    }, 0);
     const t = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 15000);
     return () => { clearTimeout(first); clearInterval(t); };
   }, [load]);
@@ -90,6 +130,7 @@ export default function KotaAdminView() {
           <p className="text-sm text-gray-600">SPV linkleri {BASE_URL}/k/… adresinden açılır, giriş gerekmez.</p>
         </div>
       </header>
+      {syncMsg && <p className={`rounded-lg px-3 py-2 border ${syncMsg.startsWith("iField'dan yenilendi") ? 'bg-green-50 border-green-200 text-green-800' : 'bg-red-50 border-red-200 text-red-700'}`}>{syncMsg}</p>}
       {error && <p className="text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}
       {!items && !error && <p className="text-gray-500">Yükleniyor…</p>}
       {items?.map(it => <ProjectCard key={it.state.project.id} item={it} reload={load} />)}
@@ -127,7 +168,7 @@ function TextBox({ value, onChange, rows = 14 }: { value: string; onChange: (v: 
 
 function ProjectCard({ item, reload }: { item: Item; reload: () => void }) {
   const { state, tokens } = item;
-  const [open, setOpen] = useState<'none' | 'kota' | 'kalan' | 'kayit'>('none');
+  const [open, setOpen] = useState<'none' | 'kota' | 'kalan' | 'kayit' | 'ifield'>('none');
   const [text, setText] = useState('');
   const [perPoint, setPerPoint] = useState(false);
   const [pointTexts, setPointTexts] = useState<Record<string, string>>({});
@@ -202,6 +243,9 @@ function ProjectCard({ item, reload }: { item: Item; reload: () => void }) {
             })));
             setOpen(open === 'kota' ? 'none' : 'kota');
           }} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-sm font-semibold">Kalanı güncelle</button>
+          {state.pointQuota && (
+            <button onClick={() => setOpen(open === 'ifield' ? 'none' : 'ifield')} className="px-3 py-1.5 rounded-lg border border-blue-300 text-blue-700 text-sm font-semibold">iField&apos;dan yenile</button>
+          )}
           <button onClick={() => setOpen(open === 'kalan' ? 'none' : 'kalan')} className="px-3 py-1.5 rounded-lg border border-gray-300 text-sm">Kalan kota</button>
           <button onClick={() => setOpen(open === 'kayit' ? 'none' : 'kayit')} className="px-3 py-1.5 rounded-lg border border-gray-300 text-sm">Kayıtlar</button>
           <button onClick={exportExcel} className="px-3 py-1.5 rounded-lg border border-gray-300 text-sm">Excel indir</button>
@@ -278,6 +322,7 @@ function ProjectCard({ item, reload }: { item: Item; reload: () => void }) {
           >Kaydet ve yayınla</button>
         </div>
       )}
+      {open === 'ifield' && <IfieldPanel state={state} ifield={item.ifield ?? null} run={run} />}
       {open === 'kalan' && (state.pointQuota ? (
         <div className="grid lg:grid-cols-2 gap-4">
           {state.points.map(p => (
@@ -296,6 +341,62 @@ function ProjectCard({ item, reload }: { item: Item; reload: () => void }) {
         />
       )}
     </section>
+  );
+}
+
+function IfieldPanel({ state, ifield, run }: {
+  state: KotaState;
+  ifield: KotaIfield | null;
+  run: (body: unknown, ok: string) => Promise<boolean>;
+}) {
+  const [f, setF] = useState<KotaIfield>(ifield ?? { clientId: '', formId: '', quotas: {} });
+  const [edit, setEdit] = useState(!ifield);
+  const link = useRef<HTMLAnchorElement>(null);
+  const ready = !!ifield && state.points.every(p => ifield.quotas[p.id]);
+  const code = ready ? bookmarkletCode(state.project.id, ifield!, state.points) : '';
+  // React javascript: adreslerini engellediği için yer imi adresi elle verilir
+  useEffect(() => { if (link.current && code) link.current.setAttribute('href', code); }, [code]);
+  const inp = 'border border-gray-300 rounded px-2 py-1 text-sm w-32';
+
+  return (
+    <div className="space-y-3 text-sm">
+      {ready && !edit && (
+        <div className="space-y-2">
+          <p>
+            <b>1.</b> Aşağıdaki mavi düğmeyi tutup tarayıcının yer imleri çubuğuna sürükleyin (bir kez yapılır).<br />
+            <b>2.</b> Ne zaman yenilemek isterseniz iField&apos;ı açın (giriş yapılmış olsun) ve bu yer imine tıklayın.
+            Noktaların kota yapısı okunur, bu sayfa yeni sekmede açılır ve kalan kendiliğinden yüklenir.
+          </p>
+          <a ref={link} onClick={e => e.preventDefault()} className="inline-block px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold cursor-grab">
+            Kota yenile: {state.project.code || state.project.name}
+          </a>
+          <p className="text-gray-600">
+            Kalan = her noktanın iField&apos;daki kendi hedefi − kendi yapılanı. Bir noktanın fazlası diğer noktanın aynı satırından düşülür.
+            Yenileyince o ana kadar sitede girilen kayıtlar kalandan düşmez, çünkü iField onları zaten saymıştır.
+          </p>
+          <button onClick={() => setEdit(true)} className="px-2 py-1 rounded border border-gray-300 text-xs">iField bağlantısını değiştir</button>
+        </div>
+      )}
+      {(edit || !ready) && (
+        <div className="space-y-2">
+          <p className="text-gray-700">
+            iField kota raporunda her örnek noktanın büyütecine tıklayınca açılan adresteki sayıları girin:
+            <code className="bg-gray-50 px-1">clientid</code>, <code className="bg-gray-50 px-1">fid</code> ve her noktanın <code className="bg-gray-50 px-1">quotaid</code>&apos;si.
+          </p>
+          <div className="flex flex-wrap gap-3 items-center">
+            <label>clientid <input className={inp} value={f.clientId} onChange={e => setF({ ...f, clientId: e.target.value })} /></label>
+            <label>fid <input className={inp} value={f.formId} onChange={e => setF({ ...f, formId: e.target.value })} /></label>
+            {state.points.map(p => (
+              <label key={p.id}>{p.name} quotaid <input className={inp} value={f.quotas[p.id] ?? ''} onChange={e => setF({ ...f, quotas: { ...f.quotas, [p.id]: e.target.value } })} /></label>
+            ))}
+          </div>
+          <button
+            onClick={async () => { if (await run({ action: 'ifieldSettings', projectId: state.project.id, ifield: f }, 'iField bağlantısı kaydedildi')) setEdit(false); }}
+            className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold"
+          >Kaydet</button>
+        </div>
+      )}
+    </div>
   );
 }
 

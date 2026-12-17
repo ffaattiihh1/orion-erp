@@ -33,3 +33,14 @@ Eksi = fazla. Kaydedince kalan bu sayılardan başlar, önceki kayıtlar artık 
 1. PR birleşince Vercel otomatik deploy eder; tablolar (`kota_projects`, `kota_points`, `kota_entries`) ilk istekte oluşur.
 2. Vercel → orion-erp → Settings → Domains → `kota.orionarastirma.com` ekle.
 3. Alan adının DNS'inde (Turhost) `kota` için CNAME kaydı: Vercel'in gösterdiği hedef (genelde `cname.vercel-dns.com`).
+
+## iField'dan tek tıkla yenile (nokta bazlı projeler)
+
+Yönetimde projenin **iField'dan yenile** düğmesi:
+
+1. İlk sefer iField bağlantısını girin: kota raporunda örnek noktanın büyütecine tıklayınca açılan adresteki `clientid`, `fid` ve her noktanın `quotaid`'si.
+2. Çıkan mavi **Kota yenile** düğmesini tarayıcının yer imleri çubuğuna sürükleyin.
+3. iField açıkken (giriş yapılmış) bu yer imine tıklayın. Yer imi her noktanın kota yapısını gizli çerçevede okur, yönetim sayfasını `#ifield=…` ile yeni sekmede açar; sayfa kalanı yükler.
+
+Kalan = noktanın kendi hedefi − kendi tamamlananı; bir noktanın fazlası diğer noktaların aynı hücresinden düşülür.
+Sayılar adreste `#` sonrasında taşınır (sunucuya gitmez); yükleme yönetici anahtarıyla yapılır. iField oturumu Fatih'in tarayıcısındaki oturumdur, sunucu iField'a girmez.
